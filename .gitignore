@@ -109,3 +109,6 @@ TODO.md
 # Security audit output (PRIVATE)
 # --------------------------------------------
 .audit/
+
+# Agent tooling: rebuilt by npx autoskills on each machine
+.agents/
