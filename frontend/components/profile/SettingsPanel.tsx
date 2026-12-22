@@ -856,7 +856,7 @@ function AccountSettings() {
           <div className="px-4 py-3 border-b border-border">
             <h3 className="text-sm font-medium text-foreground">Invitar miembro</h3>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Envía una invitación por email. El usuario recibirá un enlace para unirse.
+              Crea un enlace de invitación y envíaselo tú a la persona.
             </p>
           </div>
 
