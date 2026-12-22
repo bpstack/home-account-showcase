@@ -18,11 +18,13 @@ import {
   deriveUserKeyExtractable,
   encryptAccountKey,
   decryptAccountKey,
+  deriveInvitationSecret,
   generateKeySalt,
   generateVerificationBlob,
   encryptAccountKeyForInvitation,
   verifyUserKey,
 } from '@/lib/crypto'
+import { buildInvitationLink } from '@/lib/invitationLink'
 import { setPinForUserKey, unlockUserKeyWithPin } from '@/lib/pinV2'
 import { toast } from 'sonner'
 import { Loader2, Pencil, Plus, UserPlus } from 'lucide-react'
@@ -501,6 +503,16 @@ function AccountSettings() {
     }
   }
 
+  // The account key encrypted for the invitation, and the link that opens it. The secret goes only
+  // in the link: the server stores the encrypted key but cannot open it.
+  const prepareInvitation = async (accountKey: CryptoKey, token: string) => {
+    const secret = await deriveInvitationSecret(accountKey, token)
+    return {
+      encryptedKey: await encryptAccountKeyForInvitation(accountKey, secret),
+      link: buildInvitationLink(window.location.origin, token, secret),
+    }
+  }
+
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!inviteEmail.trim() || !account?.id) return
@@ -516,22 +528,13 @@ function AccountSettings() {
         return
       }
 
-      // Paso 1: Crear invitación (sin encrypted key aún)
-      const { invitation, inviteLink } = await accounts.createInvitation(
-        account.id,
-        inviteEmail.trim()
-      )
-
-      // Paso 2: Cifrar AK con el token de la invitación (el token ES el secret)
-      const encryptedKey = await encryptAccountKeyForInvitation(accountKey, invitation.token)
-
-      // Paso 3: Guardar la encrypted key en la invitación
+      const { invitation } = await accounts.createInvitation(account.id, inviteEmail.trim())
+      const { encryptedKey, link } = await prepareInvitation(accountKey, invitation.token)
       await accounts.saveInvitationKey(account.id, invitation.id, encryptedKey)
 
       toast.success('Invitación creada correctamente')
 
-      // El link normal ya incluye todo lo necesario (el token es la clave)
-      await navigator.clipboard.writeText(`${window.location.origin}${inviteLink}`)
+      await navigator.clipboard.writeText(link)
       toast.info('Enlace copiado al portapapeles')
 
       setInviteEmail('')
@@ -546,11 +549,24 @@ function AccountSettings() {
     }
   }
 
-  const handleCopyLink = async (token: string) => {
-    const link = `${window.location.origin}/invite/${token}`
-    await navigator.clipboard.writeText(link)
-    setCopiedLink(token)
-    setTimeout(() => setCopiedLink(null), 2000)
+  // Also saves the key again: an invitation left without it, or created with the old scheme, gets
+  // a link that works. It copies first because Safari only allows it right after the click.
+  const handleCopyLink = async (invitation: Invitation) => {
+    if (!account?.id) return
+    const accountKey = useCryptoStore.getState().getAccountKey(account.id)
+    if (!accountKey) {
+      toast.error('Tu cuenta está bloqueada. Desbloquéala para copiar el enlace.')
+      return
+    }
+    try {
+      const { encryptedKey, link } = await prepareInvitation(accountKey, invitation.token)
+      await navigator.clipboard.writeText(link)
+      await accounts.saveInvitationKey(account.id, invitation.id, encryptedKey)
+      setCopiedLink(invitation.token)
+      setTimeout(() => setCopiedLink(null), 2000)
+    } catch (error) {
+      toast.error('No se pudo copiar el enlace', { description: (error as Error).message })
+    }
   }
 
   const handleRevokeInvitation = async (invitationId: string) => {
@@ -913,7 +929,7 @@ function AccountSettings() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => handleCopyLink(inv.token)}
+                          onClick={() => handleCopyLink(inv)}
                           className="text-xs"
                         >
                           {copiedLink === inv.token ? '✓ Copiado' : 'Copiar enlace'}

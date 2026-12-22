@@ -16,10 +16,19 @@ import { AuthShell, FormAlert } from '@/components/auth'
 import { invitations, accounts } from '@/lib/apiClient'
 import { useAuth } from '@/hooks/useAuth'
 import { decryptAccountKeyFromInvitation, encryptAccountKey } from '@/lib/crypto'
+import {
+  forgetInvitationSecret,
+  loadInvitationSecret,
+  saveInvitationSecret,
+  secretFromHash,
+} from '@/lib/invitationLink'
 import { useCryptoStore } from '@/stores/cryptoStore'
 import { toast } from 'sonner'
 
 const FULL_CLASS = 'h-11 w-full sm:h-10'
+
+const MISSING_SECRET_TEXT =
+  'A este enlace le falta una parte. Ábrelo completo, tal como te lo enviaron, en este mismo navegador. Si no funciona, pide al propietario que lo copie otra vez.'
 
 type InvitationState = 'loading' | 'valid' | 'expired' | 'not-found' | 'accepted' | 'error'
 
@@ -42,6 +51,7 @@ export default function InvitePage() {
   const [invitation, setInvitation] = useState<InvitationData | null>(null)
   const [isAccepting, setIsAccepting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [hasSecret, setHasSecret] = useState(true)
 
   const isUnlocked = useCryptoStore((s) => s.isUnlocked)
 
@@ -101,14 +111,23 @@ export default function InvitePage() {
       return
     }
 
+    // Without the secret the key cannot be opened: say so instead of going on without the data
+    const secret = loadInvitationSecret(localStorage, token)
+    if (!secret) {
+      setState('error')
+      setError(MISSING_SECRET_TEXT)
+      return
+    }
+
     try {
       const userKey = cryptoStore.userKey
       if (!userKey) throw new Error('UserKey no disponible')
 
-      const accountKey = await decryptAccountKeyFromInvitation(inv.encrypted_key, token)
+      const accountKey = await decryptAccountKeyFromInvitation(inv.encrypted_key, secret)
       const encryptedForUser = await encryptAccountKey(accountKey, userKey)
       await accounts.saveAccountKey(inv.account_id, encryptedForUser)
       await cryptoStore.unlockAccount(inv.account_id, encryptedForUser, 1)
+      forgetInvitationSecret(localStorage, token)
 
       toast.success('¡Cifrado configurado correctamente!')
     } catch (_err) {
@@ -129,7 +148,14 @@ export default function InvitePage() {
       // IMPORTANTE: Verificar crypto ANTES de aceptar la invitación
       // Si aceptamos primero y luego el crypto no está listo, la invitación
       // queda aceptada pero sin transferir la Account Key
+      const secret = loadInvitationSecret(localStorage, token)
       if (invitation.encrypted_key) {
+        if (!secret) {
+          setHasSecret(false)
+          setIsAccepting(false)
+          return
+        }
+
         const cryptoStore = useCryptoStore.getState()
 
         if (!cryptoStore.isUnlocked) {
@@ -143,9 +169,8 @@ export default function InvitePage() {
       const acceptResult = await invitations.accept(token)
 
       // Transferir Account Key si está disponible
-      // El token de la URL es la clave de cifrado
       // Nota: Ya verificamos isUnlocked arriba, así que cryptoStore está listo
-      if (invitation.encrypted_key) {
+      if (invitation.encrypted_key && secret) {
         try {
           const cryptoStore = useCryptoStore.getState()
           const userKey = cryptoStore.userKey
@@ -154,8 +179,8 @@ export default function InvitePage() {
             throw new Error('UserKey no disponible')
           }
 
-          // Descifrar AK usando el token de la URL como secret
-          const accountKey = await decryptAccountKeyFromInvitation(invitation.encrypted_key, token)
+          // The secret comes from the link's fragment; the server never had it
+          const accountKey = await decryptAccountKeyFromInvitation(invitation.encrypted_key, secret)
 
           // Cifrar AK con la User Key del invitado
           const encryptedForUser = await encryptAccountKey(accountKey, userKey)
@@ -165,6 +190,7 @@ export default function InvitePage() {
 
           // Registrar en memoria para esta sesión
           await cryptoStore.unlockAccount(acceptResult.account.id, encryptedForUser, 1)
+          forgetInvitationSecret(localStorage, token)
         } catch (_decryptError) {
           toast.error('No se pudo configurar el cifrado de la cuenta. Tendrás acceso limitado.')
         }
@@ -180,6 +206,15 @@ export default function InvitePage() {
       setIsAccepting(false)
     }
   }
+
+  // Before anything else: keep the secret and take it out of the address bar, so it does not stay
+  // in the history nor reach the analytics
+  useEffect(() => {
+    const secret = secretFromHash(window.location.hash)
+    if (secret) saveInvitationSecret(localStorage, token, secret)
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname)
+    setHasSecret(loadInvitationSecret(localStorage, token) !== null)
+  }, [token])
 
   // Cargar invitación al montar y re-evaluar cuando cambia auth/crypto
   useEffect(() => {
@@ -210,7 +245,8 @@ export default function InvitePage() {
         token={token}
         onAccept={handleAccept}
         isAccepting={isAccepting}
-        error={error}
+        error={invitation.encrypted_key && !hasSecret ? MISSING_SECRET_TEXT : error}
+        canAccept={!invitation.encrypted_key || hasSecret}
       />
     )
   }
@@ -248,6 +284,7 @@ function ValidInvitation({
   onAccept,
   isAccepting,
   error,
+  canAccept,
 }: {
   invitation: InvitationData
   isLoggedIn: boolean
@@ -255,6 +292,7 @@ function ValidInvitation({
   onAccept: () => void
   isAccepting: boolean
   error: string | null
+  canAccept: boolean
 }) {
   const expiresAt = new Date(invitation.expires_at)
 
@@ -279,7 +317,12 @@ function ValidInvitation({
         {error && <FormAlert>{error}</FormAlert>}
 
         {isLoggedIn ? (
-          <Button onClick={onAccept} isLoading={isAccepting} className={FULL_CLASS}>
+          <Button
+            onClick={onAccept}
+            isLoading={isAccepting}
+            disabled={isAccepting || !canAccept}
+            className={FULL_CLASS}
+          >
             Aceptar invitación
           </Button>
         ) : (

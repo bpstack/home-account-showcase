@@ -182,7 +182,7 @@ export async function decrypt(encryptedData: string, accountKey: CryptoKey): Pro
  * with HKDF-SHA-256, so the AES key is never used as an HMAC key and hashes made for one purpose
  * cannot be matched against another. The server can compare these hashes but not reverse them.
  */
-export type HmacPurpose = 'import-hash' | 'bank-category'
+export type HmacPurpose = 'import-hash' | 'bank-category' | 'invitation'
 
 const HMAC_INFO_PREFIX = 'home-account/hmac/v1/'
 
@@ -466,11 +466,16 @@ export function generateUserKeyRaw(): Uint8Array {
 // ============================================
 
 /**
- * Generate invitation secret (for sharing AK via invite link)
+ * The secret that opens the Account Key of an invitation. It is derived from the Account Key and
+ * the invitation token: the owner can rebuild the same link at any time, and the server, which
+ * knows the token but not the Account Key, cannot. It must only travel in the link's fragment,
+ * never in a request (see lib/invitationLink.ts).
  */
-export function generateInvitationSecret(): string {
-  const secret = crypto.getRandomValues(new Uint8Array(32))
-  return bytesToHex(secret)
+export async function deriveInvitationSecret(
+  accountKey: CryptoKey,
+  invitationToken: string
+): Promise<string> {
+  return hmacHex(await deriveHmacKey(accountKey, 'invitation'), invitationToken)
 }
 
 /**
